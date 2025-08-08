@@ -7,6 +7,13 @@
 # Configuration - Use environment variable or config file for API key
 MISTRAL_API_KEY="${MISTRAL_API_KEY:-$(cat ~/.config/mistral/api_key 2>/dev/null)}"
 
+# Non-interactive mode detection
+# Set AIC_ASSUME_YES=1 or AIC_NON_INTERACTIVE=1 to auto-accept safe prompts
+# Non-TTY environments are also treated as non-interactive
+aic_is_non_interactive() {
+  [[ -n "$AIC_ASSUME_YES" || -n "$AIC_NON_INTERACTIVE" || ! -t 0 ]]
+}
+
 # Check dependencies
 check_dependencies() {
   local missing=()
@@ -42,8 +49,12 @@ track_api_usage() {
   local current_count=$(cat "$last_hour_file" 2>/dev/null || echo "0")
   if [[ $current_count -ge 50 ]]; then
     echo "⚠️  API rate limit approaching. Consider manual commit."
-    read "REPLY?Continue? (y/N): "
-    [[ "$REPLY" =~ ^[Yy]$ ]] || return 1
+    if aic_is_non_interactive; then
+      echo "   Non-interactive mode: continuing by default."
+    else
+      read "REPLY?Continue? (y/N): "
+      [[ "$REPLY" =~ ^[Yy]$ ]] || return 1
+    fi
   fi
   
   echo $((current_count + 1)) > "$last_hour_file"
@@ -85,8 +96,12 @@ validate_repository_state() {
   if [[ ${#issues[@]} -gt 0 ]]; then
     echo "⚠️  Pre-flight issues detected:"
     printf "   ❗ %s\n" "${issues[@]}"
-    read "REPLY?Continue anyway? (y/N): "
-    [[ "$REPLY" =~ ^[Yy]$ ]] || return 1
+    if aic_is_non_interactive; then
+      echo "   Non-interactive mode: continuing by default."
+    else
+      read "REPLY?Continue anyway? (y/N): "
+      [[ "$REPLY" =~ ^[Yy]$ ]] || return 1
+    fi
   fi
 }
 
@@ -141,8 +156,15 @@ generate_commit_message() {
   done
   
   # Fallback to manual input if all retries fail
-  echo "❌ AI service unavailable. Please enter commit message manually:"
-  read "COMMIT_MSG?> "
+  echo "❌ AI service unavailable."
+  if aic_is_non_interactive; then
+    # Fallback auto message if we cannot prompt
+    local file_count=$(git diff --cached --name-only | wc -l)
+    COMMIT_MSG="Auto-commit (fallback): ${file_count} files updated"
+  else
+    echo "Please enter commit message manually:"
+    read "COMMIT_MSG?> "
+  fi
 }
 
 # Call Mistral API
@@ -454,29 +476,38 @@ resolve_conflicts() {
     echo "⚔️  Found ${#conflict_files[@]} conflicts:"
     printf "   📁 %s\n" "${conflict_files[@]}"
     
-    read "REPLY?Attempt AI resolution? (y/N/manual): "
-    case "$REPLY" in
-      [Yy]*) 
-        if attempt_ai_resolution "${conflict_files[@]}"; then
-          echo "🤖 All conflicts resolved automatically"
-          git commit -m "🤖 Auto-merged conflicts via AI"
-        else
-          echo "⚠️  Some conflicts remain. Please resolve manually."
+    if aic_is_non_interactive; then
+      echo "   Non-interactive mode: skipping AI conflict resolution prompt."
+      echo "⏸️  Conflicts left unresolved. Fix manually with:"
+      echo "   git mergetool  # or edit files directly"
+      echo "   git add <resolved-files>"
+      echo "   git commit"
+      return 1
+    else
+      read "REPLY?Attempt AI resolution? (y/N/manual): "
+      case "$REPLY" in
+        [Yy]*) 
+          if attempt_ai_resolution "${conflict_files[@]}"; then
+            echo "🤖 All conflicts resolved automatically"
+            git commit -m "🤖 Auto-merged conflicts via AI"
+          else
+            echo "⚠️  Some conflicts remain. Please resolve manually."
+            return 1
+          fi
+          ;;
+        [Mm]*) 
+          echo "🛠️  Opening merge tool..."
+          git mergetool
+          ;;
+        *) 
+          echo "⏸️  Conflicts left unresolved. Fix manually with:"
+          echo "   git mergetool  # or edit files directly"
+          echo "   git add <resolved-files>"
+          echo "   git commit"
           return 1
-        fi
-        ;;
-      [Mm]*) 
-        echo "🛠️  Opening merge tool..."
-        git mergetool
-        ;;
-      *) 
-        echo "⏸️  Conflicts left unresolved. Fix manually with:"
-        echo "   git mergetool  # or edit files directly"
-        echo "   git add <resolved-files>"
-        echo "   git commit"
-        return 1
-        ;;
-    esac
+          ;;
+      esac
+    fi
   fi
 }
 
@@ -499,8 +530,12 @@ safe_pull() {
     # Check if merge will be clean
     if git merge-tree $(git merge-base HEAD @{upstream} 2>/dev/null) HEAD @{upstream} 2>/dev/null | grep -q '<<<<<<'; then
       echo "⚠️  Merge conflicts predicted"
-      read "REPLY?Continue with merge? (y/N): "
-      [[ "$REPLY" =~ ^[Yy]$ ]] || return 1
+      if aic_is_non_interactive; then
+        echo "   Non-interactive mode: continuing with merge."
+      else
+        read "REPLY?Continue with merge? (y/N): "
+        [[ "$REPLY" =~ ^[Yy]$ ]] || return 1
+      fi
     fi
     
     # Use rebase for cleaner history, fall back to merge
@@ -585,22 +620,25 @@ aic() {
   echo "----------------------------------------"
   echo "$COMMIT_MSG"
   echo "----------------------------------------"
-  read "REPLY?Proceed with commit? (Y/n/edit): "
-  
-  case "$REPLY" in
-    [Nn]*)
-      echo "❌ Commit cancelled"
-      popd >/dev/null
-      return 1
-      ;;
-    [Ee]*)
-      echo "✏️  Enter your commit message:"
-      read "COMMIT_MSG?> "
-      ;;
-    *)
-      # Proceed with AI-generated message
-      ;;
-  esac
+  if aic_is_non_interactive; then
+    echo "   Non-interactive mode: auto-accepting proposed commit message."
+  else
+    read "REPLY?Proceed with commit? (Y/n/edit): "
+    case "$REPLY" in
+      [Nn]*)
+        echo "❌ Commit cancelled"
+        popd >/dev/null
+        return 1
+        ;;
+      [Ee]*)
+        echo "✏️  Enter your commit message:"
+        read "COMMIT_MSG?> "
+        ;;
+      *)
+        # Proceed with AI-generated message
+        ;;
+    esac
+  fi
 
   git commit -m "$COMMIT_MSG"
 
