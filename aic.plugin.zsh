@@ -656,10 +656,15 @@ aic() {
     echo "⬆️  Pushing to remote..."
     if ! git push; then
       echo "❌ Push failed. Please check your remote or network."
-      popd >/dev/null
-      return 1
+      if aic_is_non_interactive; then
+        echo "   Non-interactive mode: continuing despite push failure."
+      else
+        popd >/dev/null
+        return 1
+      fi
+    else
+      echo "✅ Successfully pushed to remote"
     fi
-    echo "✅ Successfully pushed to remote"
   else
     echo "⚠️  No remote; commit is local only."
   fi
