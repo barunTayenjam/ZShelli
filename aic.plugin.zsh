@@ -198,7 +198,9 @@ build_commit_prompt() {
     # simple category counts by extension
     local js=0 py=0 css=0 html=0 docs=0 conf=0 other=0
     local f
-    while IFS=$'\t' read -r status path; do
+    local _status _path
+    while IFS=$'\t' read -r _status _path; do
+      local path="$_path"
       [[ -z "$path" ]] && continue
       case "$path" in
         *.js|*.jsx|*.ts|*.tsx) ((js++)) ;;
@@ -287,7 +289,7 @@ EOF
 
 # ----------------------------------------------------------------------------
 # Conflict resolution via AI
-g et_ai_resolution() {
+get_ai_resolution() {
   local file="$1"
   local conflict_content
   conflict_content=$(<"$file")
