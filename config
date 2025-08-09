@@ -1,0 +1,16 @@
+# AIC Configuration File
+#
+# This file stores the configuration for the AIC Git Helper plugin.
+# You can edit this file manually or use the `aic config` command.
+
+# AI Provider: mistral, groq, openai, together, anyscale, or custom
+AIC_PROVIDER="mistral"
+
+# API Key for the selected provider
+AIC_API_KEY=""
+
+# Base URL for custom providers
+AIC_BASE_URL=""
+
+# AI Model to use
+AIC_MODEL=""

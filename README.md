@@ -2,13 +2,11 @@
 
 🤖 An intelligent Zsh plugin that automates your Git workflow using AI-powered commit messages and optional conflict resolution — now with multi‑provider OpenAI‑compatible REST, Node/curl fallback, and one‑file setup.
 
-## What’s new (v2.0.0)
-- Removed Python dependency entirely
-- Added multi‑provider support (OpenAI‑compatible endpoints): Mistral, Groq, OpenAI, Together, Anyscale, or custom
-- Preferred transport: Node 18+ `fetch`; fallback transport: pure `curl` (with optional `jq` for parsing)
-- Simple setup: edit the plugin file itself to add your provider, API key, and (optional) endpoint/model
-- Non‑interactive mode for CI and headless environments
-- Works from any subdirectory in your Git repo
+## What’s new (v3.0.0)
+- 🚀 **One-Command Install**: A new interactive installer handles everything from setup to API key configuration.
+- 📝 **External Configuration**: No more editing the plugin file! Configuration is stored in `~/.config/aic/config`.
+- ⚙️ **Subcommands**: Granular control over your workflow with `commit`, `pull`, `push`, and `full` commands.
+- 🛠️ **Built-in Config Editor**: Use `aic config` to quickly open your configuration file.
 
 ## Features
 - 🪄 AI‑Generated Commit Messages with architecture‑level detail
@@ -22,85 +20,86 @@
 - 🛡️ Unicode‑safe diff handling and robust fallbacks
 
 ## Prerequisites
-- Zsh shell (Oh My Zsh recommended)
+- Zsh shell
 - Git
 - curl
 - Optional but recommended: Node 18+ (built‑in `fetch`), `jq` (better JSON parsing in curl fallback)
 
-## Quick Setup (Recommended)
-```bash
-# 1) Create the plugin directory
-mkdir -p ~/.oh-my-zsh/custom/plugins/aic
+## Quick Setup
+1.  **Clone the repository:**
+    ```bash
+    git clone https://github.com/YOUR_ORG_OR_USER/aic-plugin.git
+    cd aic-plugin
+    ```
 
-# 2) Download the plugin file
-curl -o ~/.oh-my-zsh/custom/plugins/aic/aic.plugin.zsh \
-  https://raw.githubusercontent.com/YOUR_ORG_OR_USER/aic-plugin/main/aic.plugin.zsh
+2.  **Run the installer:**
+    ```bash
+    ./install_aic_plugin.sh
+    ```
+    The installer will guide you through selecting an AI provider, entering your API key, and will automatically update your `.zshrc` file.
 
-# 3) Enable the plugin in ~/.zshrc
-# Add 'aic' to your plugins list
-# plugins=(git aic other-plugins...)
+3.  **Reload your shell:**
+    ```bash
+    source ~/.zshrc
+    ```
 
-# 4) Reload shell
-source ~/.zshrc
-
-# 5) Configure provider and API key by editing the plugin file
-nano ~/.oh-my-zsh/custom/plugins/aic/aic.plugin.zsh
-# Find the section: "USER CONFIG (edit me)"
-# Fill in AIC_PROVIDER_DEFAULT, AIC_API_KEY_DEFAULT, and optionally AIC_BASE_URL_DEFAULT / AIC_MODEL_DEFAULT
-
-# 6) Use the plugin
-cd /path/to/your/repo
-# Make some changes, then run:
-aic
-```
-
-## Provider Examples
-- Mistral (default)
-  - USER CONFIG:
-    - AIC_PROVIDER_DEFAULT="mistral"
-    - AIC_API_KEY_DEFAULT="mis_xxx"
-    - AIC_MODEL_DEFAULT="mistral-small-latest" (optional; default is set automatically)
-- Groq
-  - USER CONFIG:
-    - AIC_PROVIDER_DEFAULT="groq"
-    - AIC_API_KEY_DEFAULT="sk_groq_xxx"
-    - AIC_MODEL_DEFAULT="llama-3.1-70b-versatile"
-- OpenAI
-  - USER CONFIG:
-    - AIC_PROVIDER_DEFAULT="openai"
-    - AIC_API_KEY_DEFAULT="sk-openai-xxx"
-    - (set AIC_MODEL_DEFAULT to your chosen model)
-- Custom endpoint
-  - USER CONFIG:
-    - AIC_PROVIDER_DEFAULT="custom"
-    - AIC_API_KEY_DEFAULT="sk_custom_xxx"
-    - AIC_BASE_URL_DEFAULT="https://your-endpoint.example.com/v1"
-    - AIC_MODEL_DEFAULT="your-model-name"
-
-Environment variables still work and override USER CONFIG when set:
-- AIC_PROVIDER, AIC_API_KEY, AIC_BASE_URL, AIC_MODEL
-- Provider‑specific keys also supported: GROQ_API_KEY, OPENAI_API_KEY, MISTRAL_API_KEY
-
-## Configuration Precedence
-1) Environment variables (AIC_PROVIDER, AIC_API_KEY, AIC_BASE_URL, AIC_MODEL)
-2) Plugin file USER CONFIG block
-3) Provider defaults (base URLs and common models)
-4) For Mistral only: `~/.config/mistral/api_key` as a last resort
+That's it! You can now use the `aic` command in any Git repository.
 
 ## Usage
-- From any directory inside a Git repository, run:
-```bash
-aic
-```
-- Keyboard shortcut: `Ctrl‑X, A`
+The `aic` command now supports several subcommands for more granular control over your workflow.
 
-What it does:
-1) Validates basic environment (git, curl, optional node/jq)
-2) Detects repo root and stages all changes
-3) Builds a diff or a summarized prompt for large changes
-4) Calls your configured AI provider (Node fetch if available; otherwise curl)
-5) Shows the proposed commit message for confirmation
-6) Commits, pulls safely (rebase‑first), resolves conflicts if requested, and pushes
+-   **`aic`** or **`aic full`** (Default)
+    Runs the complete workflow: stages all files, generates a commit message, commits, pulls, and pushes.
+    ```bash
+    aic
+    ```
+
+-   **`aic commit`**
+    Stages all files and commits them with an AI-generated message. Does not pull or push.
+    ```bash
+    aic commit
+    ```
+
+-   **`aic pull`**
+    Performs a safe pull from the remote repository (rebase-first).
+    ```bash
+    aic pull
+    ```
+
+-   **`aic push`**
+    Pushes your committed changes to the remote repository.
+    ```bash
+    aic push
+    ```
+
+-   **`aic config`**
+    Opens your configuration file (`~/.config/aic/config`) in your default editor for quick changes.
+    ```bash
+    aic config
+    ```
+
+-   **`aic rollback`**
+    Rolls back the last `aic` operation by resetting to the backup branch created at the start of the operation.
+    ```bash
+    aic rollback
+    ```
+
+-   **`aic help`**
+    Displays the help message with all available commands.
+    ```bash
+    aic help
+    ```
+
+## Configuration
+Configuration is stored in `~/.config/aic/config`. You can edit this file manually or use `aic config`.
+
+The following variables are supported:
+-   `AIC_PROVIDER`: The AI provider to use (e.g., "mistral", "groq", "openai").
+-   `AIC_API_KEY`: Your API key for the selected provider.
+-   `AIC_BASE_URL`: The base URL for custom OpenAI-compatible endpoints.
+-   `AIC_MODEL`: The specific AI model to use (optional).
+
+Environment variables with the same names can be used to override the settings in the configuration file.
 
 ## Non‑Interactive / CI Mode
 - Set `AIC_NON_INTERACTIVE=1` (or `AIC_ASSUME_YES=1`) to auto‑accept prompts.
@@ -113,37 +112,9 @@ What it does:
 - "Not a Git repository"
   - Run `aic` from inside a Git repo. The plugin runs fine from any subdirectory.
 - "API key is not configured"
-  - Fill in the USER CONFIG block in the plugin file, or set `AIC_API_KEY`.
+  - Run the installer again or use `aic config` to set your API key.
 - Provider/Model errors
   - Ensure `AIC_MODEL` is valid for your provider. Try a known working model first.
-- No internet
-  - The plugin falls back to a simple commit message.
-- Node vs curl
-  - Node 18+ is preferred. Without Node, the plugin uses curl‑only fallback. `jq` helps parse responses when available.
-- Push fails: "No configured push destination"
-  - Add a remote `origin` or ignore in non‑interactive mode.
-- Zsh keybindings not applied
-  - Bindings use `zle`; they apply in interactive Zsh. The command still works without them.
-
-## Security Notes
-- Never commit real API keys into version control.
-- If you paste a key into the plugin file, keep this file out of version control or store keys via environment variables.
-- Consider per‑user config via env vars for shared repos.
-
-## Performance Notes
-- Uses prompt summarization for large changes (line‑based threshold)
-- Works with binary/unicode‑heavy diffs via robust handling
-- Typical AI call overhead: depends on provider/model
-
-## Changelog
-### v2.0.0 (Current)
-- Removed Python, adoption of multi‑provider OpenAI‑compatible REST
-- Node 18+ `fetch` (preferred) with curl‑only fallback
-- USER CONFIG block for easy setup in the plugin file
-- Non‑interactive mode retained and improved
-
-### v1.x (Legacy)
-- Python/mistralai SDK, single‑provider design
 
 ## License
 MIT License

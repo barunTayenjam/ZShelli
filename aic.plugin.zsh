@@ -6,27 +6,22 @@
 
 # ----------------------------------------------------------------------------
 # Configuration - Multi-provider settings
-# Easiest setup: edit the four lines in the USER CONFIG block below.
-# You can also override any of these via environment variables.
+# Load from config file, then allow environment variables to override.
+#
+# Config file path
+AIC_CONFIG_FILE="${ZDOTDIR:-$HOME}/.config/aic/config"
 
-# -------------------------- USER CONFIG (edit me) ---------------------------
-# Examples:
-# AIC_PROVIDER_DEFAULT="groq"
-# AIC_API_KEY_DEFAULT="sk_groq_xxx"
-# AIC_BASE_URL_DEFAULT="https://api.groq.com/openai/v1"  # only if using custom
-# AIC_MODEL_DEFAULT="llama-3.1-70b-versatile"
-AIC_PROVIDER_DEFAULT=""
-AIC_API_KEY_DEFAULT=""
-AIC_BASE_URL_DEFAULT=""
-AIC_MODEL_DEFAULT=""
-# ---------------------------------------------------------------------------
+# Load config file if it exists
+if [[ -f "$AIC_CONFIG_FILE" ]]; then
+  source "$AIC_CONFIG_FILE"
+fi
 
-# Resolve from environment first, then fall back to USER CONFIG defaults,
+# Resolve from environment first, then fall back to config file values,
 # then to provider-specific sensible defaults where applicable.
-AIC_PROVIDER="${AIC_PROVIDER:-${AIC_PROVIDER_DEFAULT:-mistral}}"
-AIC_API_KEY="${AIC_API_KEY:-${AIC_API_KEY_DEFAULT:-${GROQ_API_KEY:-${OPENAI_API_KEY:-${MISTRAL_API_KEY:-$(cat ~/.config/mistral/api_key 2>/dev/null)}}}}}"
-AIC_BASE_URL="${AIC_BASE_URL:-${AIC_BASE_URL_DEFAULT:-}}"
-AIC_MODEL="${AIC_MODEL:-${AIC_MODEL_DEFAULT:-}}"
+AIC_PROVIDER="${AIC_PROVIDER:-mistral}"
+AIC_API_KEY="${AIC_API_KEY:-${GROQ_API_KEY:-${OPENAI_API_KEY:-${MISTRAL_API_KEY:-$(cat ~/.config/mistral/api_key 2>/dev/null)}}}}"
+AIC_BASE_URL="${AIC_BASE_URL:-}"
+AIC_MODEL="${AIC_MODEL:-}"
 
 # Base URL and model defaults per provider (OpenAI-compatible endpoints)
 case "$AIC_PROVIDER" in
@@ -416,38 +411,30 @@ safe_pull() {
 }
 
 # ----------------------------------------------------------------------------
-# Main function
-aic() {
-  # Check API key
-  if [[ -z "$AIC_API_KEY" ]]; then
-    echo "❌ API key is not configured (AIC_API_KEY or provider-specific env)."
-    echo "   You can set one of: AIC_API_KEY, GROQ_API_KEY, OPENAI_API_KEY, MISTRAL_API_KEY"
-    echo "   Or set AIC_PROVIDER=custom and AIC_BASE_URL plus AIC_API_KEY"
-    return 1
-  fi
+# ----------------------------------------------------------------------------
+# Help function
+aic_help() {
+  cat <<EOF
+Usage: aic [command]
 
-  # Check dependencies
-  check_dependencies || return 1
+Commands:
+  commit          Stage all changes and commit with an AI-generated message.
+  pull            Safely pull the latest changes from the remote.
+  push            Push committed changes to the remote.
+  full            Run the full workflow: commit, pull, and push. (Default)
+  config          Modify the AIC configuration.
+  rollback        Roll back the last operation.
+  help            Show this help message.
+EOF
+}
 
-  # Ensure inside a Git repo
-  repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "⚠️  Not a Git repository."; return 1; }
-
-  # Change to repo root
-  pushd "$repo_root" >/dev/null || return
-
-  # Backup and error trap
-  create_backup
-  trap 'echo "❌ Operation failed. Run: git reset --hard $AIC_BACKUP_BRANCH"' ERR
-
-  # Validate state
-  validate_repository_state || { popd >/dev/null; return 1; }
-
+# ----------------------------------------------------------------------------
+# Sub-functions for modularity
+aic_commit() {
   echo "🗂️  Staging all changes..."
   git add -A
   if git diff --cached --quiet; then
     echo "ℹ️  No changes to commit"
-    git branch -D "$AIC_BACKUP_BRANCH" 2>/dev/null || true
-    popd >/dev/null
     return 0
   fi
 
@@ -458,7 +445,6 @@ aic() {
 
   if [[ -z "$COMMIT_MSG" ]]; then
     echo "❌ Empty commit message; aborting."
-    popd >/dev/null
     return 1
   fi
 
@@ -471,39 +457,92 @@ aic() {
   else
     read "REPLY?Proceed with commit? (Y/n/edit): "
     case "$REPLY" in
-      [Nn]*) echo "❌ Commit cancelled"; popd >/dev/null; return 1 ;;
+      [Nn]*) echo "❌ Commit cancelled"; return 1 ;;
       [Ee]*) echo "✏️  Enter your commit message:"; read "COMMIT_MSG?> " ;;
       *) ;; # proceed
     esac
   fi
 
   git commit -m "$COMMIT_MSG"
+}
 
+aic_pull() {
   if git remote show origin &>/dev/null; then
-    safe_pull || { echo "❌ Pull/merge failed"; popd >/dev/null; return 1; }
+    safe_pull
+  else
+    echo "⚠️  No remote 'origin' found. Skipping pull."
   fi
+}
 
+aic_push() {
   if git remote &>/dev/null; then
     echo "⬆️  Pushing to remote..."
     if ! git push; then
       echo "❌ Push failed. Please check your remote or network."
-      if aic_is_non_interactive; then
-        echo "   Non-interactive mode: continuing despite push failure."
-      else
-        popd >/dev/null
-        return 1
-      fi
+      return 1
     else
       echo "✅ Successfully pushed to remote"
     fi
   else
     echo "⚠️  No remote; commit is local only."
   fi
+}
 
-  git branch -D "$AIC_BACKUP_BRANCH" 2>/dev/null || true
+aic_full() {
+  aic_commit && aic_pull && aic_push
+}
+
+aic_config() {
+  echo "Opening config file for editing: $AIC_CONFIG_FILE"
+  if command -v nano >/dev/null; then
+    nano "$AIC_CONFIG_FILE"
+  elif command -v vim >/dev/null; then
+    vim "$AIC_CONFIG_FILE"
+  else
+    echo "No common editor (nano, vim) found. Please edit the file manually."
+  fi
+}
+
+# ----------------------------------------------------------------------------
+# Main router function
+aic() {
+  # Pre-flight checks
+  if [[ -z "$AIC_API_KEY" ]]; then
+    echo "❌ API key not configured. Run 'aic config' or set AIC_API_KEY."
+    return 1
+  fi
+  check_dependencies || return 1
+  repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "⚠️  Not a Git repository."; return 1; }
+
+  pushd "$repo_root" >/dev/null || return
+  create_backup
+  trap 'echo "❌ Operation failed. Run: git reset --hard $AIC_BACKUP_BRANCH"' ERR
+
+  local command="${1:-full}"
+  case "$command" in
+    commit) aic_commit ;;
+    pull) aic_pull ;;
+    push) aic_push ;;
+    full) aic_full ;;
+    config) aic_config ;;
+    rollback) aic_rollback ;;
+    help|--help|-h) aic_help ;;
+    *)
+      aic_help
+      popd >/dev/null
+      return 1
+      ;;
+  esac
+
+  local exit_code=$?
+  if [[ $exit_code -eq 0 ]]; then
+    git branch -D "$AIC_BACKUP_BRANCH" 2>/dev/null || true
+    echo "🎉 Operation completed successfully!"
+  fi
+
   trap - ERR
   popd >/dev/null
-  echo "🎉 Operation completed successfully!"
+  return $exit_code
 }
 
 # Rollback function
