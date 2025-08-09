@@ -78,6 +78,7 @@ check_dependencies() {
   else
     missing+=("node (optional, will fallback to curl)")
   fi
+  command -v python3 >/dev/null || missing+=("python3 (optional, for robust JSON parsing fallback)")
 
   [[ -n "$AIC_API_KEY" ]] || missing+=("AIC_API_KEY (or provider-specific key)")
 
@@ -206,7 +207,10 @@ NODE
     local response; response=$(curl -sS -H "Authorization: Bearer $api_key" -H "Content-Type: application/json" -d "$payload" "$endpoint") || { echo "" >&2; return 1; }
     if command -v jq >/dev/null; then
       echo "$response" | jq -r '.choices[0].message.content // .choices[0].message // empty'
+    elif command -v python3 >/dev/null; then
+      echo "$response" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(data["choices"][0]["message"]["content"] if "content" in data["choices"][0]["message"] else data["choices"][0]["message"])'
     else
+      # Fallback to sed if python3 is not available (less reliable)
       printf '%s' "$response" | sed -n 's/.*"content"[[:space:]]*:[[:space:]]*"\(.*\)".*/\1/p' | head -n1 | sed 's/\\n/\n/g; s/\\"/"/g'
     fi
   fi
