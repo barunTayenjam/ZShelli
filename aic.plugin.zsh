@@ -6,23 +6,55 @@
 
 # ----------------------------------------------------------------------------
 # Configuration - Multi-provider settings
-# Provider options: mistral, groq, openai, together, anyscale, custom
-: ${AIC_PROVIDER:="mistral"}
-# Model defaults per provider (can be overridden by AIC_MODEL)
-: ${AIC_MODEL:="mistral-small-latest"}
-# Base URL defaults per provider (OpenAI-compatible chat completions)
-case "$AIC_PROVIDER" in
-  groq)     : ${AIC_BASE_URL:="https://api.groq.com/openai/v1"} ; : ${AIC_MODEL:="llama-3.1-70b-versatile"} ;;
-  openai)   : ${AIC_BASE_URL:="https://api.openai.com/v1"} ;;
-  together) : ${AIC_BASE_URL:="https://api.together.xyz/v1"} ;;
-  anyscale) : ${AIC_BASE_URL:="https://api.endpoints.anyscale.com/v1"} ;;
-  mistral)  : ${AIC_BASE_URL:="https://api.mistral.ai/v1"} ; : ${AIC_MODEL:="mistral-small-latest"} ;;
-  custom)   : ${AIC_BASE_URL:="${AIC_BASE_URL:-}"} ;;
-  *)        : ${AIC_BASE_URL:="https://api.mistral.ai/v1"} ;;
- esac
+# Easiest setup: edit the four lines in the USER CONFIG block below.
+# You can also override any of these via environment variables.
 
-# Resolve API key: prefer AIC_API_KEY, then provider-specific envs, then legacy file for mistral
-AIC_API_KEY="${AIC_API_KEY:-${GROQ_API_KEY:-${OPENAI_API_KEY:-${MISTRAL_API_KEY:-$(cat ~/.config/mistral/api_key 2>/dev/null)}}}}"
+# -------------------------- USER CONFIG (edit me) ---------------------------
+# Examples:
+# AIC_PROVIDER_DEFAULT="groq"
+# AIC_API_KEY_DEFAULT="sk_groq_xxx"
+# AIC_BASE_URL_DEFAULT="https://api.groq.com/openai/v1"  # only if using custom
+# AIC_MODEL_DEFAULT="llama-3.1-70b-versatile"
+AIC_PROVIDER_DEFAULT=""
+AIC_API_KEY_DEFAULT=""
+AIC_BASE_URL_DEFAULT=""
+AIC_MODEL_DEFAULT=""
+# ---------------------------------------------------------------------------
+
+# Resolve from environment first, then fall back to USER CONFIG defaults,
+# then to provider-specific sensible defaults where applicable.
+AIC_PROVIDER="${AIC_PROVIDER:-${AIC_PROVIDER_DEFAULT:-mistral}}"
+AIC_API_KEY="${AIC_API_KEY:-${AIC_API_KEY_DEFAULT:-${GROQ_API_KEY:-${OPENAI_API_KEY:-${MISTRAL_API_KEY:-$(cat ~/.config/mistral/api_key 2>/dev/null)}}}}}"
+AIC_BASE_URL="${AIC_BASE_URL:-${AIC_BASE_URL_DEFAULT:-}}"
+AIC_MODEL="${AIC_MODEL:-${AIC_MODEL_DEFAULT:-}}"
+
+# Base URL and model defaults per provider (OpenAI-compatible endpoints)
+case "$AIC_PROVIDER" in
+  groq)
+    : ${AIC_BASE_URL:="https://api.groq.com/openai/v1"}
+    : ${AIC_MODEL:="llama-3.1-70b-versatile"}
+    ;;
+  openai)
+    : ${AIC_BASE_URL:="https://api.openai.com/v1"}
+    ;;
+  together)
+    : ${AIC_BASE_URL:="https://api.together.xyz/v1"}
+    ;;
+  anyscale)
+    : ${AIC_BASE_URL:="https://api.endpoints.anyscale.com/v1"}
+    ;;
+  mistral)
+    : ${AIC_BASE_URL:="https://api.mistral.ai/v1"}
+    : ${AIC_MODEL:="mistral-small-latest"}
+    ;;
+  custom)
+    # Use provided AIC_BASE_URL/AIC_MODEL as-is
+    : ${AIC_BASE_URL:="${AIC_BASE_URL:-}"}
+    ;;
+  *)
+    : ${AIC_BASE_URL:="https://api.mistral.ai/v1"}
+    ;;
+ esac
 
 # ----------------------------------------------------------------------------
 # Non-interactive mode detection
