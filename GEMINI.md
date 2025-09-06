@@ -17,12 +17,19 @@ This project is an intelligent Zsh plugin that automates Git workflows.
 
 ## Key Files
 
-- `aic.plugin.zsh`: The main plugin file containing all the logic.
-- `install_aic_plugin.sh`: The installation script for the plugin.
-- `README.md`: The project's documentation.
+-   **`aic.plugin.zsh`**: The main plugin entry point. This file is now a simple loader that sources the component scripts.
+-   **`aic.plugin.d/`**: A directory containing the modularized logic of the plugin.
+    -   `config.zsh`: Handles loading configuration from the user's config file and environment variables.
+    -   `ui.zsh`: Contains user-facing logic, such as dependency checks, validation warnings, and help text.
+    -   `api.zsh`: Manages all interactions with the AI provider's API.
+    -   `git.zsh`: Includes all functions that interact directly with Git.
+    -   `main.zsh`: Contains the core application logic and command routing.
+-   **`install_aic_plugin.sh`**: The installation script for the plugin.
+-   **`README.md`**: The project's main user-facing documentation.
 
 ## Development Notes
 
-- The plugin is configured by editing the `USER CONFIG` section within the `aic.plugin.zsh` file.
-- It can also be configured using environment variables, which take precedence over the file configuration.
-- The plugin is designed to be directory-agnostic, running from any subdirectory within a Git repository.
+-   **Configuration is external.** All user configuration is handled in `~/.config/aic/config`. The `install_aic_plugin.sh` script creates this file during setup.
+-   **Customizable validation.** Users can now customize the `AIC_PROTECTED_BRANCHES` and `AIC_SENSITIVE_PATTERNS` in their config file.
+-   **Environment variables** can be used to override settings from the configuration file.
+-   The plugin is designed to be directory-agnostic, running from any subdirectory within a Git repository.

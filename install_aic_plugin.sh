@@ -23,13 +23,14 @@ main() {
   echo
 
   # --- Step 1: Install plugin file ---
-  install_plugin_file
+  local plugin_path
+  plugin_path=$(install_plugin_file)
 
   # --- Step 2: Interactive Configuration ---
   configure_plugin
 
   # --- Step 3: Update .zshrc ---
-  update_zshrc
+  update_zshrc "$plugin_path"
 
   echo
   c_green "✅ Installation complete!"
@@ -55,6 +56,8 @@ install_plugin_file() {
   mkdir -p "$plugin_dir"
   cp -f "$SRC_PLUGIN" "$plugin_dir/aic.plugin.zsh"
   c_green "Plugin file installed successfully."
+
+  echo "$plugin_dir/aic.plugin.zsh"
 }
 
 configure_plugin() {
@@ -92,10 +95,17 @@ configure_plugin() {
   read -r -p "Enter the model name (optional, press Enter to use default): " model
   echo "AIC_MODEL=\"$model\"" >> "$CONFIG_FILE"
 
+  # Add placeholder for advanced customization
+  echo "" >> "$CONFIG_FILE"
+  echo "# Advanced settings (optional)" >> "$CONFIG_FILE"
+  echo "AIC_PROTECTED_BRANCHES=\"main master production\"" >> "$CONFIG_FILE"
+  echo "AIC_SENSITIVE_PATTERNS=\"password api[_-]?key secret token private[_-]?key\"" >> "$CONFIG_FILE"
+
   c_green "Configuration saved to $CONFIG_FILE"
 }
 
 update_zshrc() {
+  local plugin_path="$1"
   c_blue "\n--- Updating ~/.zshrc ---"
   local date_tag="$(date +%Y%m%d%H%M%S)"
 
@@ -106,28 +116,15 @@ update_zshrc() {
   cp "$ZSHRC" "$ZSHRC.aic.backup.$date_tag"
   c_green "Backed up ~/.zshrc to $ZSHRC.aic.backup.$date_tag"
 
-  # Oh My Zsh plugin update
-  if [[ -d "${ZSH:-$HOME/.oh-my-zsh}" ]]; then
-    if grep -q '^plugins=' "$ZSHRC"; then
-      if ! grep -E 'plugins=.*\baic\b' "$ZSHRC" >/dev/null; then
-        awk '/^plugins=\(/ { sub(/\)/, " aic)"); print; next } 1' "$ZSHRC" > "$ZSHRC.tmp" && mv "$ZSHRC.tmp" "$ZSHRC"
-        c_green "Added 'aic' to your plugins list."
-      else
-        c_yellow "'aic' already in plugins list. Skipping."
-      fi
-    else
-      printf '\nplugins=(git aic)\n' >> "$ZSHRC"
-      c_green "Added 'plugins=(git aic)' to ~/.zshrc."
-    fi
+  # Make the path portable by replacing the home directory with $HOME
+  local portable_path="${plugin_path/#$HOME/\$HOME}"
+  local source_line="source \"$portable_path\""
+
+  if ! grep -Fq -- "$source_line" "$ZSHRC"; then
+    printf '\n# AI Git Helper (aic)\n%s\n' "$source_line" >> "$ZSHRC"
+    c_green "Added source line to ~/.zshrc to load the plugin."
   else
-    # Non-OMZ: source the plugin
-    local source_line="source \"$HOME/.zsh/plugins/aic/aic.plugin.zsh\""
-    if ! grep -Fq "$source_line" "$ZSHRC"; then
-      printf '\n# AI Git Helper\n%s\n' "$source_line" >> "$ZSHRC"
-      c_green "Added source line to ~/.zshrc."
-    else
-      c_yellow "Source line already in ~/.zshrc. Skipping."
-    fi
+    c_yellow "AIC source line already in ~/.zshrc. Skipping."
   fi
 }
 
