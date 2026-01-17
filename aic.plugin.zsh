@@ -186,50 +186,171 @@ NODE
 }
 
 # ----------------------------------------------------------------------------
-# Build the prompt content from diff (summary for large diffs)
+# Detect WordPress or framework upgrades
+detect_upgrade_type() {
+  local files_status=$(git diff --cached --name-status)
+  local total_files=$(printf '%s\n' "$files_status" | sed '/^$/d' | wc -l | awk '{print $1}')
+
+  # WordPress core upgrade
+  if printf '%s\n' "$files_status" | grep -qE '^(M|A|R)\s+(wp-admin/|wp-includes/|wp-*.php)'; then
+    echo "wordpress-core"
+    return
+  fi
+
+  # WordPress plugin upgrade
+  if printf '%s\n' "$files_status" | grep -qE '^(M|A|R)\s+wp-content/plugins/'; then
+    echo "wordpress-plugin"
+    return
+  fi
+
+  # WordPress theme upgrade
+  if printf '%s\n' "$files_status" | grep -qE '^(M|A|R)\s+wp-content/themes/'; then
+    echo "wordpress-theme"
+    return
+  fi
+
+  # Node_modules upgrade
+  if printf '%s\n' "$files_status" | grep -qE 'node_modules/'; then
+    echo "node_modules"
+    return
+  fi
+
+  # Vendor/dependencies upgrade
+  if printf '%s\n' "$files_status" | grep -qE 'vendor/|composer\.json|package\.json|package-lock\.json|composer\.lock'; then
+    echo "dependencies"
+    return
+  fi
+
+  echo "unknown"
+}
+
+# ----------------------------------------------------------------------------
+# Build the prompt content from diff (optimized for large diffs and upgrades)
 build_commit_prompt() {
   local diff_content="$1"
   local lines=$(printf '%s\n' "$diff_content" | wc -l | awk '{print $1}')
-  local use_summary=0
-  [[ $lines -gt 200 ]] && use_summary=1
 
-  if (( use_summary )); then
-    local files_status=$(git diff --cached --name-status)
-    local total_files=$(printf '%s\n' "$files_status" | sed '/^$/d' | wc -l | awk '{print $1}')
-    local numstat=$(git diff --cached --numstat)
-    local total_added=$(printf '%s\n' "$numstat" | awk '{a+=$1} END{print a+0}')
-    local total_deleted=$(printf '%s\n' "$numstat" | awk '{d+=$2} END{print d+0}')
+  # Detect upgrade type for all large changes
+  local upgrade_type=$(detect_upgrade_type)
 
-    # simple category counts by extension
-    local js=0 py=0 css=0 html=0 docs=0 conf=0 other=0
-    local _status _path
-    while IFS=$'\t' read -r _status _path; do
-      [[ -z "$_path" ]] && continue
-      case "$_path" in
-        *.js|*.jsx|*.ts|*.tsx) ((js++)) ;;
-        *.py) ((py++)) ;;
-        *.css|*.scss|*.sass|*.less) ((css++)) ;;
-        *.html|*.htm) ((html++)) ;;
-        *.md|*.txt|*.rst) ((docs++)) ;;
-        *.json|*.yaml|*.yml|*.toml|*.ini|.*) ((conf++)) ;;
-        *) ((other++)) ;;
-      esac
-    done <<< "$files_status"
+  # Tier 1: Small diffs - use full diff
+  [[ $lines -lt 500 ]] && printf '%s' "$diff_content" && return
 
-    local summary="CHANGE SUMMARY: ${total_files} files modified (+${total_added}/-${total_deleted} lines)\n"
-    [[ $js -gt 0 ]] && summary+="JAVASCRIPT: $js files\n"
-    [[ $py -gt 0 ]] && summary+="PYTHON: $py files\n"
-    [[ $css -gt 0 ]] && summary+="STYLES: $css files\n"
-    [[ $html -gt 0 ]] && summary+="MARKUP: $html files\n"
-    [[ $docs -gt 0 ]] && summary+="DOCS: $docs files\n"
-    [[ $conf -gt 0 ]] && summary+="CONFIG: $conf files\n"
-    [[ $other -gt 0 ]] && summary+="OTHER: $other files\n"
+  # Common setup
+  local files_status=$(git diff --cached --name-status)
+  local numstat=$(git diff --cached --numstat)
+  local total_files=$(printf '%s\n' "$files_status" | sed '/^$/d' | wc -l | awk '{print $1}')
+  local total_added=$(printf '%s\n' "$numstat" | awk '{a+=$1} END{print a+0}')
+  local total_deleted=$(printf '%s\n' "$numstat" | awk '{d+=$2} END{print d+0}')
 
-    local sample=$(printf '%s\n' "$diff_content" | head -n 50)
-    printf '%s\n\nSAMPLE DIFF (first 50 lines):\n%s' "$summary" "$sample"
-  else
-    printf '%s' "$diff_content"
+  # Category counts
+  local js=0 py=0 css=0 html=0 docs=0 conf=0 other=0 php=0
+  local _status _path
+  while IFS=$'\t' read -r _status _path; do
+    [[ -z "$_path" ]] && continue
+    case "$_path" in
+      *.js|*.jsx|*.ts|*.tsx) ((js++)) ;;
+      *.py) ((py++)) ;;
+      *.css|*.scss|*.sass|*.less) ((css++)) ;;
+      *.html|*.htm) ((html++)) ;;
+      *.md|*.txt|*.rst) ((docs++)) ;;
+      *.json|*.yaml|*.yml|*.toml|*.ini|.*) ((conf++)) ;;
+      *.php) ((php++)) ;;
+      *) ((other++)) ;;
+    esac
+  done <<< "$files_status"
+
+  local summary="CHANGE SUMMARY: ${total_files} files modified (+${total_added}/-${total_deleted} lines)\n"
+  [[ $php -gt 0 ]] && summary+="PHP: $php files\n"
+  [[ $js -gt 0 ]] && summary+="JAVASCRIPT: $js files\n"
+  [[ $py -gt 0 ]] && summary+="PYTHON: $py files\n"
+  [[ $css -gt 0 ]] && summary+="STYLES: $css files\n"
+  [[ $html -gt 0 ]] && summary+="MARKUP: $html files\n"
+  [[ $docs -gt 0 ]] && summary+="DOCS: $docs files\n"
+  [[ $conf -gt 0 ]] && summary+="CONFIG: $conf files\n"
+  [[ $other -gt 0 ]] && summary+="OTHER: $other files\n"
+
+  # Special handling for WordPress/dependency upgrades - use intelligent chunking
+  if [[ "$upgrade_type" != "unknown" ]]; then
+    printf '%s\n\nUPGRADE TYPE: %s\n\nPROCESSING STRATEGY: Chunking large diff for full analysis...\n\nDIFF CONTENT:\n%s' "$summary" "$upgrade_type" "$diff_content"
+    return
   fi
+
+  # Tier 2: Medium diffs (500-2000 lines) - smart per-file sampling
+  if [[ $lines -lt 2000 ]]; then
+    local top_files=$(printf '%s\n' "$numstat" | sort -k1 -k2 -rn | head -10 | awk '{print $3}')
+    local samples=()
+    local max_per_file=15
+
+    for file in $top_files; do
+      [[ -z "$file" ]] && continue
+      local file_diff=$(printf '%s\n' "$diff_content" | sed -n "/^diff --git a\/${file//\//\\/}/,/^diff --git/p" | head -n $((max_per_file + 3)) | grep -v "^diff --git a/other")
+      [[ -n "$file_diff" ]] && samples+=("$file_diff")
+    done
+
+    if [[ ${#samples[@]} -gt 0 ]]; then
+      printf '%s\n\nKEY FILE CHANGES (sampled from top 10 most changed files):\n%s' "$summary" "$(IFS=$'\n'; echo "${samples[*]}")"
+    else
+      local sample=$(printf '%s\n' "$diff_content" | head -n 80 | grep -E '^\+\+|^---|^[\+\-]' | head -n 60)
+      printf '%s\n\nDIFF SAMPLE (changed lines only):\n%s' "$summary" "$sample"
+    fi
+    return
+  fi
+
+  # Tier 3: Very large diffs (>2000 lines) - summary with top files
+  local top_files_detail=$(printf '%s\n' "$numstat" | sort -k1 -k2 -rn | head -15 | awk '{printf "  • %s (+%s/-%s lines)\n", $3, $1, $2}')
+  printf '%s\nTOP CHANGED FILES:\n%s' "$summary" "$top_files_detail"
+}
+
+# ----------------------------------------------------------------------------
+# Chunk and process large diffs for comprehensive analysis
+process_large_diff_chunks() {
+  local diff_content="$1"
+  local upgrade_type="$2"
+  local max_chunk_tokens=8000
+  local lines=$(printf '%s\n' "$diff_content" | wc -l | awk '{print $1}')
+
+  echo "📊 Analyzing large diff ($lines lines) in chunks..."
+
+  # Calculate optimal chunk size (roughly 3000-4000 lines per chunk for 8K tokens)
+  local chunk_size=3000
+  [[ $lines -lt 10000 ]] && chunk_size=2000
+  [[ $lines -lt 5000 ]] && chunk_size=1500
+
+  local num_chunks=$(( (lines + chunk_size - 1) / chunk_size ))
+  local insights=()
+
+  echo "   Splitting into $num_chunks chunks (~$chunk_size lines each)"
+
+  for i in $(seq 1 $num_chunks); do
+    local start=$(( (i - 1) * chunk_size + 1 ))
+    local chunk=$(printf '%s\n' "$diff_content" | sed -n "${start},+$((chunk_size - 1))p")
+
+    local prompt="Analyze this diff chunk ($i/$num_chunks) for a ${upgrade_type:-large} change. Focus on:\n1. What type of changes occurred (security fixes, features, bugs, refactoring)\n2. Impact assessment (critical, major, minor)\n3. Key patterns or themes\n4. Specific files or functions significantly affected\n\nReturn ONLY a brief summary in format:\nTYPE: [change type]\nIMPACT: [impact level]\nKEY: [main observations]\n\nDIFF:\n$chunk"
+
+    local chunk_result
+    if chunk_result=$(call_ai_rest "$prompt") && [[ -n "$chunk_result" ]]; then
+      insights+=("[$i] $chunk_result")
+      echo "   ✓ Processed chunk $i/$num_chunks"
+      track_api_usage
+    else
+      echo "   ⚠️  Chunk $i failed, continuing..."
+      insights+=("[$i] Analysis failed")
+    fi
+  done
+
+  # Combine insights and generate final commit message
+  local combined_insights=$(IFS=$'\n'; echo "${insights[*]}")
+  local final_prompt="Synthesize these chunk analyses into a comprehensive commit message for a ${upgrade_type:-large change}:\n\n${combined_insights}\n\nGenerate a structured commit message:\n- First line: Clear heading (50-72 chars)\n- Blank line\n- Bullet points of key changes\n- Mention if this is an upgrade, security patch, or feature update\n- Use professional technical language\n- Focus on WHAT changed and WHY it matters"
+
+  local final_result
+  if final_result=$(call_ai_rest "$final_prompt") && [[ -n "$final_result" ]]; then
+    echo "$final_result"
+    track_api_usage
+    return 0
+  fi
+
+  return 1
 }
 
 # ----------------------------------------------------------------------------
@@ -245,6 +366,21 @@ generate_commit_message() {
     return 0
   fi
 
+  local upgrade_type=$(detect_upgrade_type)
+  local lines=$(printf '%s\n' "$diff_content" | wc -l | awk '{print $1}')
+
+  # Use chunked processing for very large diffs or WordPress upgrades
+  if [[ $lines -gt 2000 ]] || [[ "$upgrade_type" != "unknown" ]]; then
+    echo "🔍 Detected $upgrade_type upgrade with $lines lines of diff"
+    local result
+    if result=$(process_large_diff_chunks "$diff_content" "$upgrade_type") && [[ -n "$result" ]]; then
+      COMMIT_MSG="$result"
+      return 0
+    fi
+    echo "⚠️  Chunked processing failed, falling back to standard analysis..."
+  fi
+
+  # Standard processing for normal diffs
   local body
   body=$(build_commit_prompt "$diff_content")
   local content="Analyze these changes and write a structured git commit message like a technical architect would:\n\n${body}\n\nFormat the commit message as:\n- First line: Clear, concise heading (50-72 chars)\n- Blank line\n- Bullet points explaining what was implemented, fixed, or improved\n- Focus on technical impact and architectural decisions\n- Use professional, technical language"
