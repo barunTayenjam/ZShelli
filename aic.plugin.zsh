@@ -186,42 +186,68 @@ NODE
 }
 
 # ----------------------------------------------------------------------------
-# Detect WordPress or framework upgrades
-detect_upgrade_type() {
+# Detect project type and upgrade patterns
+detect_project_context() {
   local files_status=$(git diff --cached --name-status)
   local total_files=$(printf '%s\n' "$files_status" | sed '/^$/d' | wc -l | awk '{print $1}')
+  local context=""
 
-  # WordPress core upgrade
-  if printf '%s\n' "$files_status" | grep -qE '^(M|A|R)\s+(wp-admin/|wp-includes/|wp-*.php)'; then
-    echo "wordpress-core"
-    return
+  # Check for dependency/lockfile updates (universal indicator)
+  if printf '%s\n' "$files_status" | grep -qE '(package\.json|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|composer\.json|composer\.lock|requirements\.txt|Pipfile|Gemfile|go\.mod|go\.sum|Cargo\.toml|Cargo\.lock)'; then
+    context="dependency-update"
   fi
 
-  # WordPress plugin upgrade
-  if printf '%s\n' "$files_status" | grep -qE '^(M|A|R)\s+wp-content/plugins/'; then
-    echo "wordpress-plugin"
-    return
+  # Node.js project patterns
+  if printf '%s\n' "$files_status" | grep -qE 'node_modules/|\.npmrc|tsconfig\.json'; then
+    [[ -n "$context" ]] && context="nodejs-$context" || context="nodejs"
   fi
 
-  # WordPress theme upgrade
-  if printf '%s\n' "$files_status" | grep -qE '^(M|A|R)\s+wp-content/themes/'; then
-    echo "wordpress-theme"
-    return
+  # Python project patterns
+  if printf '%s\n' "$files_status" | grep -qE '\.py$|pyproject\.toml|setup\.py|tox\.ini|\.python-version|venv/|\.venv/|__pycache__/'; then
+    [[ -n "$context" ]] && context="python-$context" || context="python"
   fi
 
-  # Node_modules upgrade
-  if printf '%s\n' "$files_status" | grep -qE 'node_modules/'; then
-    echo "node_modules"
-    return
+  # PHP/WordPress/Laravel patterns
+  if printf '%s\n' "$files_status" | grep -qE '\.php$|composer\.|artisan|wp-|symfony/|laravel/'; then
+    if printf '%s\n' "$files_status" | grep -qE 'wp-admin/|wp-includes/'; then
+      [[ -n "$context" ]] && context="wordpress-core-$context" || context="wordpress-core"
+    elif printf '%s\n' "$files_status" | grep -qE 'wp-content/(plugins|themes)/'; then
+      [[ -n "$context" ]] && context="wordpress-$context" || context="wordpress"
+    else
+      [[ -n "$context" ]] && context="php-$context" || context="php"
+    fi
   fi
 
-  # Vendor/dependencies upgrade
-  if printf '%s\n' "$files_status" | grep -qE 'vendor/|composer\.json|package\.json|package-lock\.json|composer\.lock'; then
-    echo "dependencies"
-    return
+  # Go project patterns
+  if printf '%s\n' "$files_status" | grep -qE '\.go$|go\.mod|go\.sum|\.golangci|cmd/|pkg/'; then
+    [[ -n "$context" ]] && context="go-$context" || context="go"
   fi
 
-  echo "unknown"
+  # Rust project patterns
+  if printf '%s\n' "$files_status" | grep -qE '\.rs$|Cargo\.toml|Cargo\.lock|src/|target/'; then
+    [[ -n "$context" ]] && context="rust-$context" || context="rust"
+  fi
+
+  # Java/Gradle/Maven patterns
+  if printf '%s\n' "$files_status" | grep -qE '\.java$|pom\.xml|build\.gradle|gradle\.properties|mvnw'; then
+    [[ -n "$context" ]] && context="java-$context" || context="java"
+  fi
+
+  # Frontend/Build patterns
+  if printf '%s\n' "$files_status" | grep -qE '(webpack|vite|rollup|esbuild|\.svelte|\.vue|next\.config|nuxt\.config)'; then
+    [[ -n "$context" ]] && context="frontend-$context" || context="frontend"
+  fi
+
+  # Framework/library updates (large number of files in lib/ or src/)
+  if [[ $total_files -gt 50 ]]; then
+    local lib_count=$(printf '%s\n' "$files_status" | grep -cE '(lib/|src/|vendor/|node_modules/)' || echo "0")
+    [[ $lib_count -gt $((total_files / 2)) ]] && context="library-upgrade"
+  fi
+
+  # Default: if no specific pattern detected but many files changed
+  [[ -z "$context" ]] && [[ $total_files -gt 30 ]] && context="large-change"
+
+  echo "${context:-generic}"
 }
 
 # ----------------------------------------------------------------------------
@@ -243,8 +269,8 @@ build_commit_prompt() {
   local total_added=$(printf '%s\n' "$numstat" | awk '{a+=$1} END{print a+0}')
   local total_deleted=$(printf '%s\n' "$numstat" | awk '{d+=$2} END{print d+0}')
 
-  # Category counts
-  local js=0 py=0 css=0 html=0 docs=0 conf=0 other=0 php=0
+  # Category counts (expanded)
+  local js=0 py=0 css=0 html=0 docs=0 conf=0 other=0 php=0 go=0 rust=0 java=0
   local _status _path
   while IFS=$'\t' read -r _status _path; do
     [[ -z "$_path" ]] && continue
@@ -256,9 +282,25 @@ build_commit_prompt() {
       *.md|*.txt|*.rst) ((docs++)) ;;
       *.json|*.yaml|*.yml|*.toml|*.ini|.*) ((conf++)) ;;
       *.php) ((php++)) ;;
+      *.go) ((go++)) ;;
+      *.rs) ((rust++)) ;;
+      *.java|*.kt) ((java++)) ;;
       *) ((other++)) ;;
     esac
   done <<< "$files_status"
+
+  local summary="CHANGE SUMMARY: ${total_files} files modified (+${total_added}/-${total_deleted} lines)\n"
+  [[ $php -gt 0 ]] && summary+="PHP: $php files\n"
+  [[ $js -gt 0 ]] && summary+="JAVASCRIPT: $js files\n"
+  [[ $py -gt 0 ]] && summary+="PYTHON: $py files\n"
+  [[ $go -gt 0 ]] && summary+="GO: $go files\n"
+  [[ $rust -gt 0 ]] && summary+="RUST: $rust files\n"
+  [[ $java -gt 0 ]] && summary+="JAVA: $java files\n"
+  [[ $css -gt 0 ]] && summary+="STYLES: $css files\n"
+  [[ $html -gt 0 ]] && summary+="MARKUP: $html files\n"
+  [[ $docs -gt 0 ]] && summary+="DOCS: $docs files\n"
+  [[ $conf -gt 0 ]] && summary+="CONFIG: $conf files\n"
+  [[ $other -gt 0 ]] && summary+="OTHER: $other files\n"
 
   local summary="CHANGE SUMMARY: ${total_files} files modified (+${total_added}/-${total_deleted} lines)\n"
   [[ $php -gt 0 ]] && summary+="PHP: $php files\n"
@@ -270,9 +312,9 @@ build_commit_prompt() {
   [[ $conf -gt 0 ]] && summary+="CONFIG: $conf files\n"
   [[ $other -gt 0 ]] && summary+="OTHER: $other files\n"
 
-  # Special handling for WordPress/dependency upgrades - use intelligent chunking
-  if [[ "$upgrade_type" != "unknown" ]]; then
-    printf '%s\n\nUPGRADE TYPE: %s\n\nPROCESSING STRATEGY: Chunking large diff for full analysis...\n\nDIFF CONTENT:\n%s' "$summary" "$upgrade_type" "$diff_content"
+  # Special handling for detected project context - use intelligent chunking
+  if [[ "$project_context" != "generic" ]]; then
+    printf '%s\n\nPROJECT CONTEXT: %s\n\nPROCESSING STRATEGY: Chunking large diff for full analysis...\n\nDIFF CONTENT:\n%s' "$summary" "$project_context" "$diff_content"
     return
   fi
 
@@ -306,16 +348,16 @@ build_commit_prompt() {
 # Chunk and process large diffs for comprehensive analysis
 process_large_diff_chunks() {
   local diff_content="$1"
-  local upgrade_type="$2"
-  local max_chunk_tokens=8000
+  local project_context="$2"
   local lines=$(printf '%s\n' "$diff_content" | wc -l | awk '{print $1}')
 
   echo "📊 Analyzing large diff ($lines lines) in chunks..."
 
-  # Calculate optimal chunk size (roughly 3000-4000 lines per chunk for 8K tokens)
+  # Calculate optimal chunk size based on diff size
   local chunk_size=3000
-  [[ $lines -lt 10000 ]] && chunk_size=2000
-  [[ $lines -lt 5000 ]] && chunk_size=1500
+  [[ $lines -lt 10000 ]] && chunk_size=2500
+  [[ $lines -lt 5000 ]] && chunk_size=2000
+  [[ $lines -lt 3000 ]] && chunk_size=1500
 
   local num_chunks=$(( (lines + chunk_size - 1) / chunk_size ))
   local insights=()
@@ -326,7 +368,10 @@ process_large_diff_chunks() {
     local start=$(( (i - 1) * chunk_size + 1 ))
     local chunk=$(printf '%s\n' "$diff_content" | sed -n "${start},+$((chunk_size - 1))p")
 
-    local prompt="Analyze this diff chunk ($i/$num_chunks) for a ${upgrade_type:-large} change. Focus on:\n1. What type of changes occurred (security fixes, features, bugs, refactoring)\n2. Impact assessment (critical, major, minor)\n3. Key patterns or themes\n4. Specific files or functions significantly affected\n\nReturn ONLY a brief summary in format:\nTYPE: [change type]\nIMPACT: [impact level]\nKEY: [main observations]\n\nDIFF:\n$chunk"
+    local context_info=""
+    [[ -n "$project_context" ]] && context_info="Project type: ${project_context}\n"
+
+    local prompt="Analyze this diff chunk ($i/$num_chunks) for a large codebase change.\n\n${context_info}Focus on:\n1. What type of changes occurred (security, features, bug fixes, refactoring, dependencies)\n2. Impact level (critical, major, minor)\n3. Key patterns, themes, or architectural decisions\n4. Specific modules, packages, or files significantly affected\n5. Any breaking changes or deprecations\n\nReturn ONLY a brief summary in this exact format:\nTYPE: [category of change]\nIMPACT: [impact level]\nKEY: [2-3 bullet points of main observations]\n\nDIFF:\n$chunk"
 
     local chunk_result
     if chunk_result=$(call_ai_rest "$prompt") && [[ -n "$chunk_result" ]]; then
@@ -341,7 +386,10 @@ process_large_diff_chunks() {
 
   # Combine insights and generate final commit message
   local combined_insights=$(IFS=$'\n'; echo "${insights[*]}")
-  local final_prompt="Synthesize these chunk analyses into a comprehensive commit message for a ${upgrade_type:-large change}:\n\n${combined_insights}\n\nGenerate a structured commit message:\n- First line: Clear heading (50-72 chars)\n- Blank line\n- Bullet points of key changes\n- Mention if this is an upgrade, security patch, or feature update\n- Use professional technical language\n- Focus on WHAT changed and WHY it matters"
+  local context_hint=""
+  [[ -n "$project_context" ]] && context_hint="Context: ${project_context}\n"
+
+  local final_prompt="Synthesize these chunk analyses into a comprehensive, professional git commit message.\n\n${context_hint}Chunk analyses:\n${combined_insights}\n\nGenerate a structured commit message:\n- First line: Clear, concise heading (50-72 chars) that captures the essence\n- Blank line\n- Bullet points (3-7) explaining key changes\n- Categorize changes: features, fixes, security, dependencies, refactoring, etc.\n- Mention if this is an upgrade, security patch, feature update, or breaking change\n- Use professional, technical language appropriate for the codebase\n- Focus on WHAT changed and WHY it matters\n- Be specific about components/modules/packages affected"
 
   local final_result
   if final_result=$(call_ai_rest "$final_prompt") && [[ -n "$final_result" ]]; then
@@ -366,14 +414,14 @@ generate_commit_message() {
     return 0
   fi
 
-  local upgrade_type=$(detect_upgrade_type)
+  local project_context=$(detect_project_context)
   local lines=$(printf '%s\n' "$diff_content" | wc -l | awk '{print $1}')
 
-  # Use chunked processing for very large diffs or WordPress upgrades
-  if [[ $lines -gt 2000 ]] || [[ "$upgrade_type" != "unknown" ]]; then
-    echo "🔍 Detected $upgrade_type upgrade with $lines lines of diff"
+  # Use chunked processing for very large diffs or detected project patterns
+  if [[ $lines -gt 2000 ]] || [[ "$project_context" != "generic" ]]; then
+    echo "🔍 Detected $project_context context with $lines lines of diff"
     local result
-    if result=$(process_large_diff_chunks "$diff_content" "$upgrade_type") && [[ -n "$result" ]]; then
+    if result=$(process_large_diff_chunks "$diff_content" "$project_context") && [[ -n "$result" ]]; then
       COMMIT_MSG="$result"
       return 0
     fi
