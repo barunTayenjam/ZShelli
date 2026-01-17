@@ -251,13 +251,59 @@ detect_project_context() {
 }
 
 # ----------------------------------------------------------------------------
+# Extract version information for upgrades
+extract_version_info() {
+  local diff_content="$1"
+
+  # Look for version strings in common files
+  local versions=$(printf '%s\n' "$diff_content" | grep -E '^\+.*version|VERSION' | grep -E '[0-9]+\.[0-9]+\.[0-9]+|[0-9]+\.[0-9]+' | head -20)
+
+  if [[ -n "$versions" ]]; then
+    echo "\n\nVERSION CHANGES DETECTED:\n$versions"
+  fi
+}
+
+# ----------------------------------------------------------------------------
+# Analyze change patterns without reading full diff
+analyze_change_patterns() {
+  local diff_content="$1"
+  local project_context="$2"
+  local files_status=$(git diff --cached --name-status)
+  local numstat=$(git diff --cached --numstat)
+
+  # Get top directories affected
+  local top_dirs=$(printf '%s\n' "$files_status" | awk '{print $2}' | cut -d'/' -f1 | sort | uniq -c | sort -rn | head -10)
+
+  # Get files with most changes
+  local top_files=$(printf '%s\n' "$numstat" | awk '{total+=$1+$2; print total"\t"$3}' | sort -rn | head -15)
+
+  # Detect patterns in diff headers
+  local pattern_analysis=$(printf '%s\n' "$diff_content" | grep -E '^\+\+\+|^---' | head -100 | cut -c7- | sort | uniq -c | sort -rn | head -20)
+
+  # Look for security/sensitive keywords
+  local security_keywords=$(printf '%s\n' "$diff_content" | grep -iE '^\+.*(security|fix|vulnerability|cve|patch|exploit|sanitize|escape|validate|auth)' | wc -l | awk '{print $1}')
+
+  # Look for feature keywords
+  local feature_keywords=$(printf '%s\n' "$diff_content" | grep -iE '^\+.*(add|new|implement|create|feature|enhance|improve)' | wc -l | awk '{print $1}')
+
+  # Look for refactor keywords
+  local refactor_keywords=$(printf '%s\n' "$diff_content" | grep -iE '^\+.*(refactor|clean|optimize|simplify|restructure)' | wc -l | awk '{print $1}')
+
+  # Build pattern summary
+  local patterns="CHANGE PATTERNS:\n"
+  [[ $security_keywords -gt 5 ]] && patterns+="  • Security/fix focus ($security_keywords occurrences)\n"
+  [[ $feature_keywords -gt 10 ]] && patterns+="  • Feature additions ($feature_keywords occurrences)\n"
+  [[ $refactor_keywords -gt 10 ]] && patterns+="  • Refactoring/optimization ($refactor_keywords occurrences)\n"
+
+  echo "$patterns\n\nTOP DIRECTORIES AFFECTED:\n$(printf '%s\n' "$top_dirs" | sed 's/^/  • /')\n\nMOST CHANGED FILES:\n$(printf '%s\n' "$top_files" | sed 's/^/  • /')\n\nFILE TYPE DISTRIBUTION:\n$(printf '%s\n' "$pattern_analysis" | sed 's/^/  • /')"
+}
+
+# ----------------------------------------------------------------------------
 # Build the prompt content from diff (optimized for large diffs and upgrades)
 build_commit_prompt() {
   local diff_content="$1"
+  local project_context="$2"
   local lines=$(printf '%s\n' "$diff_content" | wc -l | awk '{print $1}')
-
-  # Detect upgrade type for all large changes
-  local upgrade_type=$(detect_upgrade_type)
 
   # Tier 1: Small diffs - use full diff
   [[ $lines -lt 500 ]] && printf '%s' "$diff_content" && return
@@ -269,7 +315,7 @@ build_commit_prompt() {
   local total_added=$(printf '%s\n' "$numstat" | awk '{a+=$1} END{print a+0}')
   local total_deleted=$(printf '%s\n' "$numstat" | awk '{d+=$2} END{print d+0}')
 
-  # Category counts (expanded)
+  # Category counts
   local js=0 py=0 css=0 html=0 docs=0 conf=0 other=0 php=0 go=0 rust=0 java=0
   local _status _path
   while IFS=$'\t' read -r _status _path; do
@@ -302,19 +348,11 @@ build_commit_prompt() {
   [[ $conf -gt 0 ]] && summary+="CONFIG: $conf files\n"
   [[ $other -gt 0 ]] && summary+="OTHER: $other files\n"
 
-  local summary="CHANGE SUMMARY: ${total_files} files modified (+${total_added}/-${total_deleted} lines)\n"
-  [[ $php -gt 0 ]] && summary+="PHP: $php files\n"
-  [[ $js -gt 0 ]] && summary+="JAVASCRIPT: $js files\n"
-  [[ $py -gt 0 ]] && summary+="PYTHON: $py files\n"
-  [[ $css -gt 0 ]] && summary+="STYLES: $css files\n"
-  [[ $html -gt 0 ]] && summary+="MARKUP: $html files\n"
-  [[ $docs -gt 0 ]] && summary+="DOCS: $docs files\n"
-  [[ $conf -gt 0 ]] && summary+="CONFIG: $conf files\n"
-  [[ $other -gt 0 ]] && summary+="OTHER: $other files\n"
-
-  # Special handling for detected project context - use intelligent chunking
+  # Special handling for detected project context - use pattern analysis (fast!)
   if [[ "$project_context" != "generic" ]]; then
-    printf '%s\n\nPROJECT CONTEXT: %s\n\nPROCESSING STRATEGY: Chunking large diff for full analysis...\n\nDIFF CONTENT:\n%s' "$summary" "$project_context" "$diff_content"
+    local patterns=$(analyze_change_patterns "$diff_content" "$project_context")
+    local versions=$(extract_version_info "$diff_content")
+    printf '%s\n\nPROJECT CONTEXT: %s\n\n%s%s\n\nSAMPLE DIFF KEY CHANGES (first 100 lines):\n%s' "$summary" "$project_context" "$patterns" "$versions" "$(printf '%s\n' "$diff_content" | head -n 100)"
     return
   fi
 
@@ -345,60 +383,52 @@ build_commit_prompt() {
 }
 
 # ----------------------------------------------------------------------------
-# Chunk and process large diffs for comprehensive analysis
-process_large_diff_chunks() {
+# Generate commit message (sets COMMIT_MSG)
+generate_commit_message() {
   local diff_content="$1"
-  local project_context="$2"
+
+  # Quick connectivity check to provider base URL
+  if ! curl -s --connect-timeout 5 "${AIC_BASE_URL%/}/models" >/dev/null 2>&1; then
+    echo "🔌 No internet connection. Using basic commit message..."
+    local file_count=$(git diff --cached --name-only | wc -l | awk '{print $1}')
+    COMMIT_MSG="Auto-commit: $file_count files updated"
+    return 0
+  fi
+
+  local project_context=$(detect_project_context)
   local lines=$(printf '%s\n' "$diff_content" | wc -l | awk '{print $1}')
 
-  echo "📊 Analyzing large diff ($lines lines) in chunks..."
+  # Build analysis prompt
+  local body
+  body=$(build_commit_prompt "$diff_content" "$project_context")
 
-  # Calculate optimal chunk size based on diff size
-  local chunk_size=3000
-  [[ $lines -lt 10000 ]] && chunk_size=2500
-  [[ $lines -lt 5000 ]] && chunk_size=2000
-  [[ $lines -lt 3000 ]] && chunk_size=1500
-
-  local num_chunks=$(( (lines + chunk_size - 1) / chunk_size ))
-  local insights=()
-
-  echo "   Splitting into $num_chunks chunks (~$chunk_size lines each)"
-
-  for i in $(seq 1 $num_chunks); do
-    local start=$(( (i - 1) * chunk_size + 1 ))
-    local chunk=$(printf '%s\n' "$diff_content" | sed -n "${start},+$((chunk_size - 1))p")
-
-    local context_info=""
-    [[ -n "$project_context" ]] && context_info="Project type: ${project_context}\n"
-
-    local prompt="Analyze this diff chunk ($i/$num_chunks) for a large codebase change.\n\n${context_info}Focus on:\n1. What type of changes occurred (security, features, bug fixes, refactoring, dependencies)\n2. Impact level (critical, major, minor)\n3. Key patterns, themes, or architectural decisions\n4. Specific modules, packages, or files significantly affected\n5. Any breaking changes or deprecations\n\nReturn ONLY a brief summary in this exact format:\nTYPE: [category of change]\nIMPACT: [impact level]\nKEY: [2-3 bullet points of main observations]\n\nDIFF:\n$chunk"
-
-    local chunk_result
-    if chunk_result=$(call_ai_rest "$prompt") && [[ -n "$chunk_result" ]]; then
-      insights+=("[$i] $chunk_result")
-      echo "   ✓ Processed chunk $i/$num_chunks"
-      track_api_usage
-    else
-      echo "   ⚠️  Chunk $i failed, continuing..."
-      insights+=("[$i] Analysis failed")
-    fi
-  done
-
-  # Combine insights and generate final commit message
-  local combined_insights=$(IFS=$'\n'; echo "${insights[*]}")
   local context_hint=""
-  [[ -n "$project_context" ]] && context_hint="Context: ${project_context}\n"
+  [[ "$project_context" != "generic" ]] && context_hint="Project context: ${project_context}\n"
 
-  local final_prompt="Synthesize these chunk analyses into a comprehensive, professional git commit message.\n\n${context_hint}Chunk analyses:\n${combined_insights}\n\nGenerate a structured commit message:\n- First line: Clear, concise heading (50-72 chars) that captures the essence\n- Blank line\n- Bullet points (3-7) explaining key changes\n- Categorize changes: features, fixes, security, dependencies, refactoring, etc.\n- Mention if this is an upgrade, security patch, feature update, or breaking change\n- Use professional, technical language appropriate for the codebase\n- Focus on WHAT changed and WHY it matters\n- Be specific about components/modules/packages affected"
+  local content="Analyze these changes and write a structured git commit message like a technical architect would.\n\n${context_hint}${body}\n\nFormat the commit message as:\n- First line: Clear, concise heading (50-72 chars)\n- Blank line\n- Bullet points explaining what was implemented, fixed, or improved\n- Focus on technical impact and architectural decisions\n- For upgrades/updates, mention version changes and impact\n- Use professional, technical language"
 
-  local final_result
-  if final_result=$(call_ai_rest "$final_prompt") && [[ -n "$final_result" ]]; then
-    echo "$final_result"
+  local result
+  if result=$(call_ai_rest "$content") && [[ -n "$result" ]]; then
+    COMMIT_MSG="$result"
     track_api_usage
     return 0
   fi
 
-  return 1
+  echo "⚠️  AI call failed; retrying with shorter sample..."
+  if result=$(call_ai_rest "$(printf '%s\n' "$diff_content" | head -n 80)") && [[ -n "$result" ]]; then
+    COMMIT_MSG="$result"
+    track_api_usage
+    return 0
+  fi
+
+  echo "❌ AI service unavailable."
+  if aic_is_non_interactive; then
+    local file_count=$(git diff --cached --name-only | wc -l | awk '{print $1}')
+    COMMIT_MSG="Auto-commit (fallback): ${file_count} files updated"
+  else
+    echo "Please enter commit message manually:"
+    read "COMMIT_MSG?> "
+  fi
 }
 
 # ----------------------------------------------------------------------------
