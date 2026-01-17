@@ -25,36 +25,19 @@ AIC_MODEL_DEFAULT=""
 # then to provider-specific sensible defaults where applicable.
 AIC_PROVIDER="${AIC_PROVIDER:-${AIC_PROVIDER_DEFAULT:-mistral}}"
 AIC_API_KEY="${AIC_API_KEY:-${AIC_API_KEY_DEFAULT:-${GROQ_API_KEY:-${OPENAI_API_KEY:-${MISTRAL_API_KEY:-$(cat ~/.config/mistral/api_key 2>/dev/null)}}}}}"
-AIC_BASE_URL="${AIC_BASE_URL:-${AIC_BASE_URL_DEFAULT:-}}"
-AIC_MODEL="${AIC_MODEL:-${AIC_MODEL_DEFAULT:-}}"
+[[ -n "${AIC_BASE_URL_DEFAULT}" ]] && AIC_BASE_URL="${AIC_BASE_URL_DEFAULT}"
+[[ -n "${AIC_MODEL_DEFAULT}" ]] && AIC_MODEL="${AIC_MODEL_DEFAULT}"
 
 # Base URL and model defaults per provider (OpenAI-compatible endpoints)
 case "$AIC_PROVIDER" in
-  groq)
-    : ${AIC_BASE_URL:="https://api.groq.com/openai/v1"}
-    : ${AIC_MODEL:="llama-3.1-70b-versatile"}
-    ;;
-  openai)
-    : ${AIC_BASE_URL:="https://api.openai.com/v1"}
-    ;;
-  together)
-    : ${AIC_BASE_URL:="https://api.together.xyz/v1"}
-    ;;
-  anyscale)
-    : ${AIC_BASE_URL:="https://api.endpoints.anyscale.com/v1"}
-    ;;
-  mistral)
-    : ${AIC_BASE_URL:="https://api.mistral.ai/v1"}
-    : ${AIC_MODEL:="mistral-small-latest"}
-    ;;
-  custom)
-    # Use provided AIC_BASE_URL/AIC_MODEL as-is
-    : ${AIC_BASE_URL:="${AIC_BASE_URL:-}"}
-    ;;
-  *)
-    : ${AIC_BASE_URL:="https://api.mistral.ai/v1"}
-    ;;
- esac
+  groq) AIC_BASE_URL="${AIC_BASE_URL:-https://api.groq.com/openai/v1}" AIC_MODEL="${AIC_MODEL:-llama-3.1-70b-versatile}" ;;
+  openai) AIC_BASE_URL="${AIC_BASE_URL:-https://api.openai.com/v1}" ;;
+  together) AIC_BASE_URL="${AIC_BASE_URL:-https://api.together.xyz/v1}" ;;
+  anyscale) AIC_BASE_URL="${AIC_BASE_URL:-https://api.endpoints.anyscale.com/v1}" ;;
+  mistral) AIC_BASE_URL="${AIC_BASE_URL:-https://api.mistral.ai/v1}" AIC_MODEL="${AIC_MODEL:-mistral-small-latest}" ;;
+  custom) ;;
+  *) AIC_BASE_URL="${AIC_BASE_URL:-https://api.mistral.ai/v1}" ;;
+esac
 
 # ----------------------------------------------------------------------------
 # Non-interactive mode detection
@@ -68,46 +51,35 @@ aic_is_non_interactive() {
 # Dependency check
 check_dependencies() {
   local missing=()
-  command -v git >/dev/null || missing+=("git")
-  command -v curl >/dev/null || missing+=("curl")
-  if command -v node >/dev/null; then
-    local node_major=$(node -p "process.versions.node.split('.')[0]")
-    if (( node_major < 18 )); then
-      missing+=("node>=18 (optional, will fallback to curl)")
-    fi
-  else
-    missing+=("node (optional, will fallback to curl)")
-  fi
-  command -v python3 >/dev/null || missing+=("python3 (optional, for robust JSON parsing fallback)")
+  local has_git=0 has_curl=0
 
+  command -v git >/dev/null && has_git=1 || missing+=("git")
+  command -v curl >/dev/null && has_curl=1 || missing+=("curl")
+  if command -v node >/dev/null; then
+    (( $(node -p "process.versions.node.split('.')[0]") < 18 )) && missing+=("node>=18 (optional)")
+  else
+    missing+=("node (optional)")
+  fi
+  command -v python3 >/dev/null || missing+=("python3 (optional)")
   [[ -n "$AIC_API_KEY" ]] || missing+=("AIC_API_KEY (or provider-specific key)")
 
   if [[ ${#missing[@]} -gt 0 ]]; then
     echo "ℹ️  Environment check:"
     printf "   📦 %s\n" "${missing[@]}"
-    if ! command -v git >/dev/null || ! command -v curl >/dev/null; then
-      return 1
-    fi
+    (( has_git == 0 || has_curl == 0 )) && return 1
   fi
 }
 
 # ----------------------------------------------------------------------------
 # API rate limiting awareness (simple local counter)
 track_api_usage() {
-  local usage_file="${AIC_DIR}/.api_usage"
-  local current_hour=$(date +%Y%m%d%H)
-  local last_hour_file="${usage_file}_${current_hour}"
-  local current_count=$(cat "$last_hour_file" 2>/dev/null || echo "0")
+  local usage_file="${AIC_DIR}/.api_usage_$(date +%Y%m%d%H)"
+  local current_count=$(cat "$usage_file" 2>/dev/null || echo "0")
   if [[ $current_count -ge 50 ]]; then
     echo "⚠️  API rate limit approaching. Consider manual commit."
-    if aic_is_non_interactive; then
-      echo "   Non-interactive mode: continuing by default."
-    else
-      read "REPLY?Continue? (y/N): "
-      [[ "$REPLY" =~ ^[Yy]$ ]] || return 1
-    fi
+    aic_is_non_interactive && echo "   Non-interactive mode: continuing by default." || { read "REPLY?Continue? (y/N): "; [[ ! "$REPLY" =~ ^[Yy]$ ]] && return 1; }
   fi
-  echo $((current_count + 1)) > "$last_hour_file"
+  echo $((current_count + 1)) > "$usage_file"
   find "${AIC_DIR}" -name ".api_usage_*" -mtime +1 -delete 2>/dev/null || true
 }
 
@@ -115,23 +87,20 @@ track_api_usage() {
 # Repository health validation
 validate_repository_state() {
   local issues=()
-  if ! git diff --cached --quiet; then
-    echo "ℹ️  Staged changes detected"
-  fi
+
+  git diff --cached --quiet || echo "ℹ️  Staged changes detected"
+
   local large_files=($(git diff --cached --name-only | xargs ls -la 2>/dev/null | awk '$5 > 10485760 {print $9}'))
-  if [[ ${#large_files[@]} -gt 0 ]]; then
-    issues+=("Large files detected: ${large_files[*]}")
-  fi
+  [[ ${#large_files[@]} -gt 0 ]] && issues+=("Large files detected: ${large_files[*]}")
+
   local sensitive_patterns=("password" "api[_-]?key" "secret" "token" "private[_-]?key")
   for pattern in "${sensitive_patterns[@]}"; do
-    if git diff --cached | grep -qi "$pattern"; then
-      issues+=("Potential sensitive data: pattern '$pattern' found")
-    fi
+    git diff --cached | grep -qi "$pattern" && issues+=("Potential sensitive data: pattern '$pattern' found")
   done
+
   local current_branch=$(git branch --show-current)
-  if [[ "$current_branch" =~ ^(main|master|production)$ ]]; then
-    issues+=("Direct commit to protected branch: $current_branch")
-  fi
+  [[ "$current_branch" =~ ^(main|master|production)$ ]] && issues+=("Direct commit to protected branch: $current_branch")
+
   if [[ ${#issues[@]} -gt 0 ]]; then
     echo "⚠️  Pre-flight issues detected:"
     printf "   ❗ %s\n" "${issues[@]}"
@@ -151,6 +120,9 @@ create_backup() {
   AIC_BACKUP_BRANCH="aic-backup-$(date +%s)"
   echo "💾 Creating backup branch: $AIC_BACKUP_BRANCH"
   git branch "$AIC_BACKUP_BRANCH" HEAD
+}
+cleanup_backup() {
+  [[ -n "$AIC_BACKUP_BRANCH" ]] && git branch -D "$AIC_BACKUP_BRANCH" 2>/dev/null
 }
 rollback_last_operation() {
   if [[ -n "$AIC_BACKUP_BRANCH" ]] && git branch --list "$AIC_BACKUP_BRANCH" | grep -q "$AIC_BACKUP_BRANCH"; then
@@ -197,20 +169,17 @@ call_ai_rest() {
 })();
 NODE
   else
-    # curl-only fallback (minimal JSON escaping and parsing)
+    # curl-only fallback
     local json_content; json_content=$(printf '%s' "$content" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' 2>/dev/null)
     if [[ -z "$json_content" ]]; then
-      json_content=$(printf '%s' "$content" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g; s/\r/\\r/g; s/\n/\\n/g')
-      json_content="\"${json_content}\""
+      json_content="\"$(printf '%s' "$content" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g; s/\r/\\r/g; s/\n/\\n/g')\""
     fi
-    local payload="{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":$json_content}],\"stream\":false}"
-    local response; response=$(curl -sS -H "Authorization: Bearer $api_key" -H "Content-Type: application/json" -d "$payload" "$endpoint") || { echo "" >&2; return 1; }
+    local response; response=$(curl -sS -H "Authorization: Bearer $api_key" -H "Content-Type: application/json" -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":$json_content}],\"stream\":false}" "$endpoint") || { echo "" >&2; return 1; }
     if command -v jq >/dev/null; then
       echo "$response" | jq -r '.choices[0].message.content // .choices[0].message // empty'
     elif command -v python3 >/dev/null; then
       echo "$response" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(data["choices"][0]["message"]["content"] if "content" in data["choices"][0]["message"] else data["choices"][0]["message"])'
     else
-      # Fallback to sed if python3 is not available (less reliable)
       printf '%s' "$response" | sed -n 's/.*"content"[[:space:]]*:[[:space:]]*"\(.*\)".*/\1/p' | head -n1 | sed 's/\\n/\n/g; s/\\"/"/g'
     fi
   fi
@@ -233,12 +202,10 @@ build_commit_prompt() {
 
     # simple category counts by extension
     local js=0 py=0 css=0 html=0 docs=0 conf=0 other=0
-    local f
     local _status _path
     while IFS=$'\t' read -r _status _path; do
-      local path="$_path"
-      [[ -z "$path" ]] && continue
-      case "$path" in
+      [[ -z "$_path" ]] && continue
+      case "$_path" in
         *.js|*.jsx|*.ts|*.tsx) ((js++)) ;;
         *.py) ((py++)) ;;
         *.css|*.scss|*.sass|*.less) ((css++)) ;;
@@ -280,37 +247,20 @@ generate_commit_message() {
 
   local body
   body=$(build_commit_prompt "$diff_content")
-  local content=$(cat <<EOF
-Analyze these changes and write a structured git commit message like a technical architect would:
-
-$body
-
-Format the commit message as:
-- First line: Clear, concise heading (50-72 chars)
-- Blank line
-- Bullet points explaining what was implemented, fixed, or improved
-- Focus on technical impact and architectural decisions
-- Use professional, technical language
-EOF
-)
+  local content="Analyze these changes and write a structured git commit message like a technical architect would:\n\n${body}\n\nFormat the commit message as:\n- First line: Clear, concise heading (50-72 chars)\n- Blank line\n- Bullet points explaining what was implemented, fixed, or improved\n- Focus on technical impact and architectural decisions\n- Use professional, technical language"
 
   local result
-  if result=$(call_ai_rest "$content"); then
-    if [[ -n "$result" ]]; then
-      COMMIT_MSG="$result"
-      track_api_usage
-      return 0
-    fi
+  if result=$(call_ai_rest "$content") && [[ -n "$result" ]]; then
+    COMMIT_MSG="$result"
+    track_api_usage
+    return 0
   fi
 
   echo "⚠️  AI call failed; retrying with shorter sample..."
-  local sample=$(printf '%s\n' "$diff_content" | head -n 80)
-  if result=$(call_ai_rest "$sample"); then
-    if [[ -n "$result" ]]; then
-      COMMIT_MSG="$result"
-      track_api_usage
-      return 0
-    fi
+  if result=$(call_ai_rest "$(printf '%s\n' "$diff_content" | head -n 80)") && [[ -n "$result" ]]; then
+    COMMIT_MSG="$result"
+    track_api_usage
+    return 0
   fi
 
   echo "❌ AI service unavailable."
@@ -326,10 +276,7 @@ EOF
 # ----------------------------------------------------------------------------
 # Conflict resolution via AI
 get_ai_resolution() {
-  local file="$1"
-  local conflict_content
-  conflict_content=$(<"$file")
-  local prompt="Resolve this Git merge conflict. Remove all conflict markers (<<<<<<, ======, >>>>>>) and merge changes intelligently. Return only the resolved file content:\n\n${conflict_content}"
+  local prompt="Resolve this Git merge conflict. Remove all conflict markers (<<<<<<, ======, >>>>>>) and merge changes intelligently. Return only the resolved file content:\n\n$(<"$1")"
   call_ai_rest "$prompt"
 }
 
@@ -340,13 +287,8 @@ attempt_ai_resolution() {
     echo "🔄 Analyzing conflict in $file..."
     cp "$file" "${file}.backup"
     local resolved_content
-    if ! resolved_content=$(get_ai_resolution "$file"); then
-      echo "❌ AI resolution failed for $file"
-      mv "${file}.backup" "$file"
-      continue
-    fi
-    if echo "$resolved_content" | grep -q '<<<<<<\|>>>>>>\|======'; then
-      echo "⚠️  AI left conflict markers in $file. Skipping..."
+    if ! resolved_content=$(get_ai_resolution "$file") || echo "$resolved_content" | grep -q '<<<<<<\|>>>>>>\|======'; then
+      echo "❌ AI resolution failed or left conflict markers in $file"
       mv "${file}.backup" "$file"
       continue
     fi
@@ -374,7 +316,7 @@ resolve_conflicts() {
     else
       read "REPLY?Attempt AI resolution? (y/N/manual): "
       case "$REPLY" in
-        [Yy]*) if attempt_ai_resolution "${conflict_files[@]}"; then echo "🤖 All conflicts resolved automatically"; git commit -m "🤖 Auto-merged conflicts via AI"; else echo "⚠️  Some conflicts remain. Please resolve manually."; return 1; fi ;;
+        [Yy]*) attempt_ai_resolution "${conflict_files[@]}" && { echo "🤖 All conflicts resolved automatically"; git commit -m "🤖 Auto-merged conflicts via AI"; } || { echo "⚠️  Some conflicts remain. Please resolve manually."; return 1; } ;;
         [Mm]*) echo "🛠️  Opening merge tool..."; git mergetool ;;
         *) echo "⏸️  Conflicts left unresolved. Fix manually with:"; echo "   git mergetool  # or edit files directly"; echo "   git add <resolved-files>"; echo "   git commit"; return 1 ;;
       esac
@@ -395,20 +337,12 @@ safe_pull() {
     echo "📥 $ahead new commits available"
     if git merge-tree $(git merge-base HEAD @{upstream} 2>/dev/null) HEAD @{upstream} 2>/dev/null | grep -q '<<<<<<'; then
       echo "⚠️  Merge conflicts predicted"
-      if aic_is_non_interactive; then
-        echo "   Non-interactive mode: continuing with merge."
-      else
-        read "REPLY?Continue with merge? (y/N): "
-        [[ "$REPLY" =~ ^[Yy]$ ]] || return 1
-      fi
+      aic_is_non_interactive && echo "   Non-interactive mode: continuing with merge." || { read "REPLY?Continue with merge? (y/N): "; [[ ! "$REPLY" =~ ^[Yy]$ ]] && return 1; }
     fi
     if ! git pull --rebase --no-edit; then
       echo "🔄 Rebase failed, trying merge..."
       git rebase --abort 2>/dev/null
-      if ! git pull --no-edit; then
-        resolve_conflicts
-        return $?
-      fi
+      git pull --no-edit || { resolve_conflicts; return $?; }
     fi
   else
     echo "✅ Already up to date"
@@ -446,15 +380,13 @@ aic() {
   git add -A
   if git diff --cached --quiet; then
     echo "ℹ️  No changes to commit"
-    git branch -D "$AIC_BACKUP_BRANCH" 2>/dev/null || true
+    cleanup_backup
     popd >/dev/null
     return 0
   fi
 
   echo "🪄 Generating commit message..."
-  local diff_content
-  diff_content=$(git diff --cached 2>/dev/null || echo "")
-  generate_commit_message "$diff_content"
+  generate_commit_message "$(git diff --cached 2>/dev/null || echo "")"
 
   if [[ -z "$COMMIT_MSG" ]]; then
     echo "❌ Empty commit message; aborting."
@@ -473,26 +405,18 @@ aic() {
     case "$REPLY" in
       [Nn]*) echo "❌ Commit cancelled"; popd >/dev/null; return 1 ;;
       [Ee]*) echo "✏️  Enter your commit message:"; read "COMMIT_MSG?> " ;;
-      *) ;; # proceed
     esac
   fi
 
   git commit -m "$COMMIT_MSG"
 
-  if git remote show origin &>/dev/null; then
-    safe_pull || { echo "❌ Pull/merge failed"; popd >/dev/null; return 1; }
-  fi
+  git remote show origin &>/dev/null && { safe_pull || { echo "❌ Pull/merge failed"; popd >/dev/null; return 1; }; }
 
   if git remote &>/dev/null; then
     echo "⬆️  Pushing to remote..."
     if ! git push; then
       echo "❌ Push failed. Please check your remote or network."
-      if aic_is_non_interactive; then
-        echo "   Non-interactive mode: continuing despite push failure."
-      else
-        popd >/dev/null
-        return 1
-      fi
+      aic_is_non_interactive && echo "   Non-interactive mode: continuing despite push failure." || { popd >/dev/null; return 1; }
     else
       echo "✅ Successfully pushed to remote"
     fi
@@ -500,7 +424,7 @@ aic() {
     echo "⚠️  No remote; commit is local only."
   fi
 
-  git branch -D "$AIC_BACKUP_BRANCH" 2>/dev/null || true
+  cleanup_backup
   trap - ERR
   popd >/dev/null
   echo "🎉 Operation completed successfully!"
